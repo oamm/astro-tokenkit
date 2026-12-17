@@ -56,6 +56,7 @@ export type {
     TokenStorageRecord,
     TokenStorageType,
     TokenSessionProvider,
+    CredentialGeneration,
 } from './types';
 
 // Errors

@@ -1,6 +1,6 @@
 {
   "name": "astro-tokenkit",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "description": "A powerful API client for Astro with automatic token rotation, session management, and seamless context integration.",
   "main": "dist/index.js",
   "module": "dist/index.js",
@@ -18,8 +18,8 @@
     },
     "./client-init": {
       "types": "./dist/client/tk-client.d.ts",
-      "import": "./dist/client/tk-client.js",
-      "require": "./dist/client/tk-client.cjs"
+      "import": "./dist/client-init.js",
+      "require": "./dist/client-init.cjs"
     }
   },
   "files": [
@@ -45,8 +45,8 @@
     "test:coverage": "vitest run --coverage",
     "bench": "vitest bench run bench/",
     "playground": "cd playground && npm install && npm run dev",
-    "prepublishOnly": "npm run clean && npm run build && npm run types:bundle",
-    "prepare": "npm run prepublishOnly"
+    "prepublishOnly": "pnpm run clean && pnpm run build && pnpm run types:bundle",
+    "prepare": "pnpm run prepublishOnly"
   },
   "peerDependencies": {
     "astro": "^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0"

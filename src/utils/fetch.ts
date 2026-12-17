@@ -16,34 +16,23 @@ export async function safeFetch(
     const fetchFn = config.fetch || fetch;
     const fetchOptions: any = { ...init };
 
-    if (config.dangerouslyIgnoreCertificateErrors && typeof process !== 'undefined') {
-        try {
-            // Use undici's fetch with undici's Agent. Mixing an external Agent with
-            // Node's built-in fetch can fail when their internal handler contracts differ.
-            if (!config.fetch && (!sharedInsecureAgent || !sharedUndiciFetch)) {
-                const loadOptionalModule = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<any>;
-                const undici = await loadOptionalModule('undici').catch(() => null);
-                if (undici && undici.Agent && undici.fetch) {
-                    sharedInsecureAgent = new undici.Agent({
-                        connect: { rejectUnauthorized: false }
-                    });
+    if (config.dangerouslyIgnoreCertificateErrors && !config.fetch && typeof process !== 'undefined') {
+        // Use the agent with its matching fetch implementation. Lack of an
+        // optional dispatcher keeps standard certificate verification enabled.
+        if (!sharedInsecureAgent || !sharedUndiciFetch) {
+            const loadOptionalModule = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<any>;
+            try {
+                const undici = await loadOptionalModule('undici');
+                if (undici.Agent && undici.fetch) {
+                    sharedInsecureAgent = new undici.Agent({ connect: { rejectUnauthorized: false } });
                     sharedUndiciFetch = undici.fetch;
                 }
+            } catch {
+                // Only dispatcher setup falls back. Never retry a submitted request here.
             }
-
-            if (!config.fetch && sharedInsecureAgent && sharedUndiciFetch) {
-                return sharedUndiciFetch(url, {
-                    ...fetchOptions,
-                    dispatcher: sharedInsecureAgent
-                });
-            } else {
-                // Fallback to global setting (less secure, but only way without undici)
-                if (process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0') {
-                    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-                }
-            }
-        } catch (e) {
-            // Ignore
+        }
+        if (sharedInsecureAgent && sharedUndiciFetch) {
+            return sharedUndiciFetch(url, { ...fetchOptions, dispatcher: sharedInsecureAgent });
         }
     }
 

@@ -54,6 +54,17 @@ export default [
     external: ['astro', 'node:async_hooks'],
   },
   {
+    input: 'src/client/tk-client.ts',
+    output: [
+      { file: 'dist/client-init.js', format: 'es', sourcemap: true },
+      { file: 'dist/client-init.cjs', format: 'cjs', sourcemap: true },
+    ],
+    plugins: [
+      resolve(),
+      typescript({ tsconfig: './tsconfig.json', declaration: false }),
+    ],
+  },
+  {
     input: 'dist/index.d.ts',
     output: [{ file: 'dist/index.d.ts', format: 'es' }],
     plugins: [dts()],

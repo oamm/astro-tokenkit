@@ -109,11 +109,7 @@ describe('authenticated streaming GET', () => {
     it('refreshes a 401 once, cancels discarded bodies and reapplies authorization', async () => {
         const { client, fetchMock } = setup();
         const manager = {
-            ensure: vi.fn().mockResolvedValue({ accessToken: 'fresh' }),
-            getSessionAsync: vi
-                .fn()
-                .mockResolvedValueOnce({ accessToken: 'old' })
-                .mockResolvedValue({ accessToken: 'fresh' })
+            ensure: vi.fn().mockResolvedValueOnce({ accessToken: 'old' }).mockResolvedValueOnce({ accessToken: 'fresh' }),
         };
         vi.spyOn(client, 'tokenManager', 'get').mockReturnValue(
             manager as unknown as NonNullable<typeof client.tokenManager>
@@ -123,7 +119,7 @@ describe('authenticated streaming GET', () => {
             .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }, { highWaterMark: 0 }), { status: 401 }))
             .mockResolvedValueOnce(new Response('csv'));
         const response = await client.stream('/csv');
-        expect(manager.ensure).toHaveBeenCalledWith(context, undefined, undefined, true);
+        expect(manager.ensure).toHaveBeenCalledWith(context, undefined, undefined, true, 'old');
         expect(cancel).toHaveBeenCalledOnce();
         expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer old');
         expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer fresh');

@@ -52,7 +52,7 @@ export interface RequestOptions {
     /** Custom signal for cancellation */
     signal?: AbortSignal;
     /** Auth override options for automatic refresh if triggered */
-    auth?: AuthOptions;
+    auth?: RefreshOptions;
 }
 
 /** Options for an unbuffered GET. HTTP errors are returned as Response objects. */
@@ -175,6 +175,8 @@ export interface FieldMapping {
     refreshToken?: string;
     expiresAt?: string;
     expiresIn?: string;
+    refreshExpiresAt?: string;
+    refreshExpiresIn?: string;
     tokenType?: string;
     sessionPayload?: string;
 }
@@ -281,6 +283,18 @@ export interface AuthConfig {
     /** Custom refresh response parser */
     parseRefresh?: (body: any) => TokenBundle;
 
+    /** Reject a refresh response unless it supplies a different refresh token. */
+    requireRefreshTokenRotation?: boolean;
+
+    /** Use Lynx's recoverable refresh grant with a durable, shared session provider. */
+    recoverableRefresh?: boolean;
+
+    /** Require a usable managed session before forwarding an authenticated request. */
+    requireSession?: boolean;
+
+    /** Recognize an authoritative refresh-grant rejection. Status alone is insufficient. */
+    isDefinitiveRefreshFailure?: (status: number, body: unknown) => boolean;
+
     /** Custom token injection function (default: Bearer) */
     injectToken?: (token: string, type?: string) => string;
 
@@ -311,7 +325,7 @@ export interface AuthConfig {
     /** Callback after failed refresh */
     onRefreshError?: OnRefreshErrorCallback;
 
-    /** Callback when stored session data is missing required token fields and refresh cannot be attempted */
+    /** Callback after the default store invalidates a definitively rejected refresh grant */
     onSessionInvalid?: OnSessionInvalidCallback;
 }
 
@@ -346,12 +360,30 @@ export type TokenStorageType = 'cookie' | 'session';
 export interface TokenStorageRecord {
     accessToken: string;
     refreshToken: string;
+    refreshExpiresAt?: number;
     expiresAt: number;
     lastRefreshAt: number;
     tokenType?: string;
 }
 
+export interface CredentialGeneration {
+    refreshToken: string;
+    accessToken?: string | null;
+}
+
 export interface TokenSessionProvider {
+    /**
+     * Coordinate renewal for this session and generation. Own exchange, atomic storage,
+     * and definitive invalidation. A null exchange result means definitive rejection;
+     * a thrown error means credentials remain recoverable.
+     */
+    renew?: (
+        ctx: TokenKitContext,
+        key: string,
+        expected: CredentialGeneration,
+        exchange: (operationId?: string) => Promise<TokenBundle | null>,
+        recoverable?: boolean,
+    ) => Promise<TokenBundle | null>;
     get?: (ctx: TokenKitContext, key: string) => TokenStorageRecord | undefined | null | Promise<TokenStorageRecord | undefined | null>;
     set?: (ctx: TokenKitContext, key: string, value: TokenStorageRecord, options?: { ttl?: number }) => void | Promise<void>;
     delete?: (ctx: TokenKitContext, key: string) => void | Promise<void>;
@@ -537,6 +569,7 @@ export interface TokenKitConfig extends Partial<ClientConfig> {
  * API Error
  */
 export class APIError extends Error {
+    headers?: Headers;
     constructor(
         message: string,
         public status?: number,

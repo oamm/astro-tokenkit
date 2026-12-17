@@ -44,10 +44,14 @@ export function createMiddleware(): MiddlewareHandler {
                     }
 
                     // This handles token rotation (refresh) if needed
-                    await tokenManager.ensure(ctx);
-                } catch (error: any) {
-                    // Log only the message to avoid leaking sensitive data in the error object
-                    logger.debug('[TokenKit] Automatic token rotation failed:', !!config.debug, error.message || error);
+                    const storage = config.auth?.storage;
+                    if (!(storage?.type === 'session' && storage.provider?.renew)) {
+                        await tokenManager.ensure(ctx);
+                    }
+                } catch (error) {
+                    logger.debug('[TokenKit] Automatic token rotation failed', !!config.debug, {
+                        status: (error as { status?: number } | null)?.status,
+                    });
                 }
             }
             return next();

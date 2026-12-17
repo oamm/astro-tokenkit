@@ -1,7 +1,7 @@
 import { IdleManager } from './idle-manager';
 
 // Global config injected by Vite
-declare const __TOKENKIT_CONFIG__: any;
+declare const __TOKENKIT_IDLE_CONFIG__: any;
 
 const IDLE_LOGOUT_COOKIE = '_tk_idle_logout';
 const DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 60;
@@ -51,7 +51,7 @@ function touchAstroSession(config: any) {
 }
 
 if (typeof window !== 'undefined') {
-    const config = typeof __TOKENKIT_CONFIG__ !== 'undefined' ? __TOKENKIT_CONFIG__ : {};
+    const config = typeof __TOKENKIT_IDLE_CONFIG__ !== 'undefined' ? __TOKENKIT_IDLE_CONFIG__ : {};
     
     // Initialize Idle Monitoring if configured
     if (config.idle && config.idle.timeout > 0) {
@@ -78,6 +78,8 @@ if (typeof window !== 'undefined') {
                     fetch(logoutURL, { 
                         method: 'POST',
                         credentials: 'include'
+                    }).catch(() => {
+                        // The server-side idle marker still applies on the next request.
                     }).finally(() => {
                         reloadAfterIdle(config);
                     });

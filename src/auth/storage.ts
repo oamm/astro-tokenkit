@@ -18,6 +18,7 @@ export interface CookieNames {
     accessToken: string;
     refreshToken: string;
     expiresAt: string;
+    refreshExpiresAt: string;
     lastRefreshAt: string;
     tokenType: string;
 }
@@ -31,6 +32,7 @@ export function getCookieNames(prefix?: string): CookieNames {
         accessToken: `${p}access_token`,
         refreshToken: `${p}refresh_token`,
         expiresAt: `${p}access_expires_at`,
+        refreshExpiresAt: `${p}refresh_expires_at`,
         lastRefreshAt: `${p}last_refresh_at`,
         tokenType: `${p}token_type`,
     };
@@ -54,7 +56,7 @@ function getStorageType(storageConfig?: TokenStorageConfig): 'cookie' | 'session
     return storageConfig?.type ?? 'cookie';
 }
 
-function getSessionKey(cookieConfig: CookieConfig = {}, storageConfig: TokenStorageConfig = {}): string {
+export function getSessionKey(cookieConfig: CookieConfig = {}, storageConfig: TokenStorageConfig = {}): string {
     if (storageConfig.key) return storageConfig.key;
     return cookieConfig.prefix ? `${cookieConfig.prefix}_tokenkit` : 'tokenkit';
 }
@@ -86,6 +88,7 @@ function bundleToRecord(bundle: TokenBundle, now: number): TokenStorageRecord {
         accessToken: bundle.accessToken,
         refreshToken: bundle.refreshToken,
         expiresAt: bundle.accessExpiresAt,
+        ...(bundle.refreshExpiresAt === undefined ? {} : { refreshExpiresAt: bundle.refreshExpiresAt }),
         lastRefreshAt: now,
         tokenType: bundle.tokenType,
     };
@@ -143,6 +146,12 @@ export async function storeTokens(
         path: '/',
     });
 
+    if (bundle.refreshExpiresAt !== undefined) {
+        ctx.cookies.set(names.refreshExpiresAt, String(bundle.refreshExpiresAt), { ...options, maxAge: refreshMaxAge, path: '/' });
+    } else if (ctx.cookies.get(names.refreshExpiresAt)) {
+        ctx.cookies.delete(names.refreshExpiresAt, { ...options, path: '/' });
+    }
+
     // Set last refresh timestamp
     ctx.cookies.set(names.lastRefreshAt, now.toString(), {
         ...options,
@@ -171,13 +180,14 @@ export async function retrieveTokens(
     accessToken: string | null;
     refreshToken: string | null;
     expiresAt: number | null;
+    refreshExpiresAt: number | null;
     lastRefreshAt: number | null;
     tokenType: string | null;
 }> {
     if (getStorageType(storageConfig) === 'session') {
         const provider = getSessionProvider(ctx, storageConfig);
         if (!provider) {
-            return { accessToken: null, refreshToken: null, expiresAt: null, lastRefreshAt: null, tokenType: null };
+            return { accessToken: null, refreshToken: null, expiresAt: null, refreshExpiresAt: null, lastRefreshAt: null, tokenType: null };
         }
 
         const record = await provider.get(ctx, getSessionKey(cookieConfig, storageConfig));
@@ -185,6 +195,7 @@ export async function retrieveTokens(
             accessToken: record?.accessToken || null,
             refreshToken: record?.refreshToken || null,
             expiresAt: record?.expiresAt || null,
+            refreshExpiresAt: record?.refreshExpiresAt ?? null,
             lastRefreshAt: record?.lastRefreshAt || null,
             tokenType: record?.tokenType || null,
         };
@@ -200,6 +211,7 @@ export function retrieveCookieTokens(
     accessToken: string | null;
     refreshToken: string | null;
     expiresAt: number | null;
+    refreshExpiresAt: number | null;
     lastRefreshAt: number | null;
     tokenType: string | null;
 } {
@@ -212,10 +224,13 @@ export function retrieveCookieTokens(
     const expiresAtStr = ctx.cookies.get(names.expiresAt)?.value;
     const expiresAt = expiresAtStr ? parseInt(expiresAtStr, 10) : null;
 
+    const refreshExpiresAtStr = ctx.cookies.get(names.refreshExpiresAt)?.value;
+    const refreshExpiresAt = refreshExpiresAtStr ? Number(refreshExpiresAtStr) : null;
+
     const lastRefreshAtStr = ctx.cookies.get(names.lastRefreshAt)?.value;
     const lastRefreshAt = lastRefreshAtStr ? parseInt(lastRefreshAtStr, 10) : null;
 
-    return { accessToken, refreshToken, expiresAt, lastRefreshAt, tokenType };
+    return { accessToken, refreshToken, expiresAt, refreshExpiresAt, lastRefreshAt, tokenType };
 }
 
 export function clearCookieTokens(
@@ -228,6 +243,7 @@ export function clearCookieTokens(
     ctx.cookies.delete(names.accessToken, { ...options, path: '/' });
     ctx.cookies.delete(names.refreshToken, { ...options, path: '/' });
     ctx.cookies.delete(names.expiresAt, { ...options, path: '/' });
+    ctx.cookies.delete(names.refreshExpiresAt, { ...options, path: '/' });
     ctx.cookies.delete(names.lastRefreshAt, { ...options, path: '/' });
     ctx.cookies.delete(names.tokenType, { ...options, path: '/' });
 }

@@ -42,17 +42,15 @@ describe('TokenManager Error Handling', () => {
     });
 
     describe('refresh', () => {
-        it('should return null and clear tokens on 401/403 refresh', async () => {
+        it('preserves tokens on an unclassified 401 refresh', async () => {
             global.fetch = vi.fn().mockResolvedValue({
                 ok: false,
                 status: 401,
                 statusText: 'Unauthorized',
             });
 
-            const result = await manager.refresh(mockCtx, 'old-token');
-            
-            expect(result).toBeNull();
-            expect(storage.clearTokens).toHaveBeenCalledWith(mockCtx, config.cookies, undefined);
+            await expect(manager.refresh(mockCtx, 'old-token')).rejects.toMatchObject({ status: 401 });
+            expect(storage.clearTokens).not.toHaveBeenCalled();
         });
 
         it('should throw AuthError but NOT clear tokens on other failed refresh (e.g. 500)', async () => {

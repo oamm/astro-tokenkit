@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.2 - 2026-12-16
+
+- Verify that recovery reuses the provider's pending operation after a lost response and accepts
+  rotated credentials only after the authority acknowledges that operation.
+
+## 1.1.1 - 2026-12-16
+
+- Preserve recoverable sessions after temporary refresh failures and classify definitive authority
+  rejections through the configured authority contract.
+- Support coordinated renewal through a shared session provider, including opt-in Lynx rotation
+  recovery with a stable operation ID and a matching acknowledgment.
+- Require usable credentials for configured protected clients and restrict automatic request replay
+  to eligible reads.
+- Bundle the browser idle initializer for both ESM and CommonJS consumers.
+
 ## 1.1.0 - 2026-11-15
 
 - Add `api.stream()` / `APIClient.stream()` for authenticated, unbuffered GET responses, with exported

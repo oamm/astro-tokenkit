@@ -17,13 +17,13 @@ export const DEFAULT_POLICY = {
  */
 export function normalizePolicy(policy: RefreshPolicy = {}): Required<RefreshPolicy> {
     return {
-        refreshBefore: policy.refreshBefore
+        refreshBefore: policy.refreshBefore !== undefined
             ? parseTime(policy.refreshBefore)
             : DEFAULT_POLICY.refreshBefore,
-        clockSkew: policy.clockSkew
+        clockSkew: policy.clockSkew !== undefined
             ? parseTime(policy.clockSkew)
             : DEFAULT_POLICY.clockSkew,
-        minInterval: policy.minInterval
+        minInterval: policy.minInterval !== undefined
             ? parseTime(policy.minInterval)
             : DEFAULT_POLICY.minInterval,
     };
@@ -83,5 +83,5 @@ export function isExpired(
         : parseTime(normalized.clockSkew);
 
     // Pessimistic: consider it expired if current time + skew is past expiration
-    return now + clockSkew > expiresAt;
+    return now + clockSkew >= expiresAt;
 }

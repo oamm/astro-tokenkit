@@ -105,26 +105,15 @@ describe('Error Handling and Debug Information', () => {
         }
     });
 
-    it('should set NODE_TLS_REJECT_UNAUTHORIZED when dangerouslyIgnoreCertificateErrors is true', async () => {
+    it('keeps process-wide TLS settings unchanged', async () => {
         const originalValue = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-        
-        try {
-            const client = new APIClient({
-                dangerouslyIgnoreCertificateErrors: true
-            });
-
-            global.fetch = vi.fn().mockResolvedValue({
-                ok: true,
-                status: 200,
-                headers: new Headers({ 'content-type': 'application/json' }),
-                json: () => Promise.resolve({ success: true }),
-            });
-
-            await runWithContext(mockCtx as any, () => client.get('/test'));
-            
-            expect(process.env.NODE_TLS_REJECT_UNAUTHORIZED).toBe('0');
-        } finally {
-            process.env.NODE_TLS_REJECT_UNAUTHORIZED = originalValue;
-        }
+        const fetchMock = vi.fn().mockResolvedValue(Response.json({ success: true }));
+        const client = new APIClient({
+            dangerouslyIgnoreCertificateErrors: true,
+            fetch: fetchMock,
+        });
+        await runWithContext(mockCtx as any, () => client.get('/test'));
+        expect(process.env.NODE_TLS_REJECT_UNAUTHORIZED).toBe(originalValue);
+        expect(fetchMock).toHaveBeenCalledOnce();
     });
 });

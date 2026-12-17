@@ -113,6 +113,7 @@ describe('Multi-tenant support (Auth overrides)', () => {
             client.get('/test', { 
                 headers: { 'x-tenant-name': 'lynx' },
                 auth: { 
+                    headers: { 'x-tenant-name': 'lynx' },
                     data: { extra: 'param' }
                 } 
             })

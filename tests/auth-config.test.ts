@@ -417,7 +417,7 @@ describe('AuthConfig enhancements', () => {
         });
     });
 
-    it('should not share concurrent refreshes across different resolved headers', async () => {
+    it('prevents concurrent redemption of the same credential across different tenant headers', async () => {
         const client = createClient({
             baseURL: 'https://api.example.com',
             resolveHeaders: (ctx) => {
@@ -456,7 +456,7 @@ describe('AuthConfig enhancements', () => {
         }));
         global.fetch = fetchMock;
 
-        await Promise.all([
+        const results = await Promise.allSettled([
             runWithContext({
                 cookies: createCookies(),
                 request: new Request('http://localhost', {
@@ -482,7 +482,9 @@ describe('AuthConfig enhancements', () => {
         ]);
 
         const tenants = fetchMock.mock.calls.map(([, options]) => options.headers['x-tenant-name']).sort();
-        expect(tenants).toEqual(['lynx', 'orca']);
+        expect(tenants).toEqual(['lynx']);
+        expect(results[0]).toMatchObject({ status: 'fulfilled', value: { accessToken: 'new-at-lynx' } });
+        expect(results[1]).toMatchObject({ status: 'rejected', reason: { name: 'AuthError' } });
     });
 
     it('should support configured and per-request refresh query params', async () => {

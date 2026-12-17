@@ -25,14 +25,14 @@ describe('client init idle logout', () => {
 
     afterEach(() => {
         vi.restoreAllMocks();
-        delete (globalThis as any).__TOKENKIT_CONFIG__;
+        delete (globalThis as any).__TOKENKIT_IDLE_CONFIG__;
         delete (globalThis as any).window;
         delete (globalThis as any).document;
         delete (globalThis as any).fetch;
     });
 
     it('marks idle logout and reloads even when no auth logout endpoint is configured', async () => {
-        (globalThis as any).__TOKENKIT_CONFIG__ = {
+        (globalThis as any).__TOKENKIT_IDLE_CONFIG__ = {
             baseURL: 'https://api.example.com',
             auth: {
                 login: '/login',
@@ -63,7 +63,7 @@ describe('client init idle logout', () => {
             expect(document.cookie).toContain('_tk_idle_logout=1');
         });
 
-        (globalThis as any).__TOKENKIT_CONFIG__ = {
+        (globalThis as any).__TOKENKIT_IDLE_CONFIG__ = {
             auth: {
                 login: '/login',
                 refresh: '/refresh',
@@ -90,7 +90,7 @@ describe('client init idle logout', () => {
             .mockReturnValueOnce(110_000)
             .mockReturnValueOnce(161_000);
 
-        (globalThis as any).__TOKENKIT_CONFIG__ = {
+        (globalThis as any).__TOKENKIT_IDLE_CONFIG__ = {
             auth: {
                 login: '/login',
                 refresh: '/refresh',
@@ -123,7 +123,7 @@ describe('client init idle logout', () => {
     });
 
     it('does not touch Astro middleware on activity unless keepalive is enabled', async () => {
-        (globalThis as any).__TOKENKIT_CONFIG__ = {
+        (globalThis as any).__TOKENKIT_IDLE_CONFIG__ = {
             auth: {
                 login: '/login',
                 refresh: '/refresh',

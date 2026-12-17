@@ -53,6 +53,13 @@ export function tokenKit(config: TokenKitConfig): AstroIntegration {
         return value;
     }));
 
+    // Only the idle script receives this browser configuration. Token grants,
+    // credentials, headers and storage settings are server configuration.
+    const idleConfig = {
+        baseURL: config.baseURL,
+        idle: serializableConfig.idle,
+        auth: config.auth ? { logout: config.auth.logout } : undefined,
+    };
     return {
         name: 'astro-tokenkit',
         hooks: {
@@ -60,7 +67,8 @@ export function tokenKit(config: TokenKitConfig): AstroIntegration {
                 updateConfig({
                     vite: {
                         define: {
-                            '__TOKENKIT_CONFIG__': JSON.stringify(serializableConfig)
+                            '__TOKENKIT_CONFIG__': JSON.stringify(serializableConfig),
+                            '__TOKENKIT_IDLE_CONFIG__': JSON.stringify(idleConfig)
                         }
                     }
                 });

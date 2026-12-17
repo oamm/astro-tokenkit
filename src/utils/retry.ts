@@ -59,7 +59,7 @@ export function shouldRetry(
         return true;
     }
 
-    return statusCodes.includes(status);
+    return (status === 408 || status === 429 || status >= 500) && statusCodes.includes(status);
 }
 
 /**
@@ -71,5 +71,26 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
         const abort = () => { clearTimeout(timer); reject(signal?.reason); };
         const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, ms);
         signal?.addEventListener('abort', abort, { once: true });
+    });
+}
+
+/** A long server-specified delay is surfaced instead of retrying early. */
+export function retryDelay(attempt: number, config: RetryConfig | false | undefined, headers?: Headers): number | null {
+    const value = headers?.get('Retry-After');
+    if (value) {
+        const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+        if (Number.isFinite(delay)) return delay > 5000 ? null : Math.max(0, delay);
+    }
+    return Math.min(5000, calculateDelay(attempt, config) * (1 + Math.random() * 0.25));
+}
+
+/** Cancels only this caller's wait; the shared renewal keeps its own deadline. */
+export function waitForShared<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return operation;
+    return new Promise((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+        if (signal.aborted) abort();
     });
 }

@@ -34,7 +34,7 @@ describe('TokenManager token validity', () => {
         manager = new TokenManager(config, 'https://api.example.com');
     });
 
-    it('clears and returns null when the access token is missing', async () => {
+    it('preserves the record and returns null when the access token is missing', async () => {
         const now = Math.floor(Date.now() / 1000);
         const syncCtx = createCookieContext({
             refresh_token: 'refresh',
@@ -48,13 +48,13 @@ describe('TokenManager token validity', () => {
         expect(manager.getSession(syncCtx as any)).toBeNull();
         await expect(manager.getSessionAsync(asyncCtx as any)).resolves.toBeNull();
 
-        expect(syncCtx.store.size).toBe(0);
-        expect(asyncCtx.store.size).toBe(0);
-        expect(syncCtx.cookies.delete).toHaveBeenCalledWith('refresh_token', expect.anything());
-        expect(asyncCtx.cookies.delete).toHaveBeenCalledWith('refresh_token', expect.anything());
+        expect(syncCtx.store.size).toBe(2);
+        expect(asyncCtx.store.size).toBe(2);
+        expect(syncCtx.cookies.delete).not.toHaveBeenCalled();
+        expect(asyncCtx.cookies.delete).not.toHaveBeenCalled();
     });
 
-    it('clears and returns null when the refresh token is missing', async () => {
+    it('preserves the record and returns null when the refresh token is missing', async () => {
         const now = Math.floor(Date.now() / 1000);
         const syncCtx = createCookieContext({
             access_token: 'access',
@@ -68,10 +68,10 @@ describe('TokenManager token validity', () => {
         expect(manager.getSession(syncCtx as any)).toBeNull();
         await expect(manager.getSessionAsync(asyncCtx as any)).resolves.toBeNull();
 
-        expect(syncCtx.store.size).toBe(0);
-        expect(asyncCtx.store.size).toBe(0);
-        expect(syncCtx.cookies.delete).toHaveBeenCalledWith('access_token', expect.anything());
-        expect(asyncCtx.cookies.delete).toHaveBeenCalledWith('access_token', expect.anything());
+        expect(syncCtx.store.size).toBe(2);
+        expect(asyncCtx.store.size).toBe(2);
+        expect(syncCtx.cookies.delete).not.toHaveBeenCalled();
+        expect(asyncCtx.cookies.delete).not.toHaveBeenCalled();
     });
 
     it('refreshes when only the refresh token cookie remains', async () => {
@@ -119,8 +119,8 @@ describe('TokenManager token validity', () => {
         expect(manager.getSession(syncCtx as any)).toBeNull();
         await expect(manager.getSessionAsync(asyncCtx as any)).resolves.toBeNull();
 
-        expect(syncCtx.cookies.delete).toHaveBeenCalledWith('refresh_token', expect.anything());
-        expect(asyncCtx.cookies.delete).toHaveBeenCalledWith('refresh_token', expect.anything());
+        expect(syncCtx.cookies.delete).not.toHaveBeenCalled();
+        expect(asyncCtx.cookies.delete).not.toHaveBeenCalled();
     });
 
     it('clears stored TokenKit data when expired token refresh fails as invalid', async () => {
@@ -132,11 +132,12 @@ describe('TokenManager token validity', () => {
             last_refresh_at: String(now - 120),
         });
 
-        global.fetch = vi.fn().mockResolvedValue({
-            ok: false,
-            status: 401,
-            statusText: 'Unauthorized',
-        });
+        manager = new TokenManager({
+            ...config,
+            isDefinitiveRefreshFailure: (status, body) =>
+                status === 400 && (body as { error?: string })?.error === 'invalid_grant',
+        }, 'https://api.example.com');
+        global.fetch = vi.fn().mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 400 }));
 
         await expect(manager.ensure(ctx as any)).resolves.toBeNull();
 
@@ -207,8 +208,8 @@ describe('TokenManager token validity', () => {
         const serializedLogs = spy.mock.calls.flat().map((entry) => JSON.stringify(entry)).join('\n');
         spy.mockRestore();
 
-        expect(serializedLogs).toMatch(/\[TokenKit\] \[[^\]]+\] \[refresh\] ensure started/);
-        expect(serializedLogs).toMatch(/\[TokenKit\] \[[^\]]+\] \[refresh\] refresh response received/);
+        expect(serializedLogs).toMatch(/\[TokenKit\] \[[^\]]+\] \[refresh\] exchange started/);
+        expect(serializedLogs).toMatch(/\[TokenKit\] \[[^\]]+\] \[refresh\] exchange finished/);
         expect(serializedLogs).not.toContain('old-access-secret');
         expect(serializedLogs).not.toContain('old-refresh-secret');
         expect(serializedLogs).not.toContain('new-access-secret');
@@ -232,9 +233,8 @@ describe('TokenManager token validity', () => {
         const serializedLogs = spy.mock.calls.flat().map((entry) => JSON.stringify(entry)).join('\n');
         spy.mockRestore();
 
-        expect(serializedLogs).toMatch(/\[TokenKit\] \[[^\]]+\] \[auth\] getSession found expired token, clearing auth state/);
-        expect(serializedLogs).toContain('secondsUntilExpiry');
-        expect(serializedLogs).toContain('adjustedSecondsUntilExpiry');
+        expect(serializedLogs).toMatch(/\[TokenKit\] \[[^\]]+\] \[auth\] stored access token is unavailable/);
+        expect(serializedLogs).toContain('expiresAt');
         expect(serializedLogs).not.toContain('expired-access-secret');
         expect(serializedLogs).not.toContain('expired-refresh-secret');
     });

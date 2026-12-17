@@ -25,13 +25,16 @@ import type {
 import {APIError, AuthError, NetworkError, TimeoutError} from '../types';
 import {TokenManager} from '../auth/manager';
 import {getContextStore} from './context';
-import {calculateDelay, shouldRetry, sleep} from '../utils/retry';
+import {retryDelay, shouldRetry, sleep, waitForShared} from '../utils/retry';
 import {getConfig, getTokenManager} from '../config';
 import {createMiddleware} from '../middleware';
 import {safeFetch} from '../utils/fetch';
 import {requestLifetime, streamingResponse} from './stream-response';
 import {logger} from '../utils/logger';
 import {MIME_TYPES, shouldSetContentTypeHeader} from '../utils/mime';
+
+const AUTHENTICATION_RECOVERED = Symbol('authentication-recovered');
+type RequestRecovery = { attempted: boolean; renewed?: Session };
 
 /**
  * API Client
@@ -291,31 +294,30 @@ export class APIClient {
     private requestWithMode(config: RequestConfig, stream: true): Promise<Response>;
     private async requestWithMode<T>(config: RequestConfig, stream = false): Promise<APIResponse<T> | Response> {
         const ctx = getContextStore();
-        let attempt = 0;
+        const request = { ...config, signal: config.signal ?? ctx.request?.signal };
+        const read = /^(GET|HEAD)$/i.test(request.method);
+        const recovery: RequestRecovery = { attempted: false };
 
-        while (true) {
-            attempt++;
-
+        for (let attempt = 1; ; attempt++) {
+            request.signal?.throwIfAborted();
             try {
-                config.signal?.throwIfAborted();
-                const response = await this.executeRequest<T>(config, ctx, attempt, stream);
-                if (stream && shouldRetry(response.status, attempt, this.config.retry)) {
-                    await (response as Response).body?.cancel();
-                    await sleep(calculateDelay(attempt, this.config.retry), config.signal);
+                const response = await this.executeRequest<T>(request, ctx, recovery, stream);
+                if (response === AUTHENTICATION_RECOVERED) {
+                    attempt--;
                     continue;
                 }
-                return response;
+                if (!read || !stream || !shouldRetry(response.status, attempt, this.config.retry)) return response;
+                const delay = retryDelay(attempt, this.config.retry, response.headers);
+                if (delay === null) return response;
+                await (response as Response).body?.cancel();
+                await sleep(delay, request.signal);
             } catch (error) {
-                if (config.signal?.aborted || (stream && error instanceof TimeoutError)) throw error;
-                // Check if we should retry
-                if (shouldRetry((error as APIError).status, attempt, this.config.retry)) {
-                    const delay = calculateDelay(attempt, this.config.retry);
-                    await sleep(delay, config.signal);
-                    continue;
-                }
-
-                // No more retries
-                throw error;
+                if (!read || request.signal?.aborted || (stream && error instanceof TimeoutError) ||
+                    !(error instanceof APIError) || error instanceof AuthError || ['TokenUnavailableError', 'ResponseParseError'].includes(error.name) ||
+                    !shouldRetry(error.status, attempt, this.config.retry)) throw error;
+                const delay = retryDelay(attempt, this.config.retry, error.headers);
+                if (delay === null) throw error;
+                await sleep(delay, request.signal);
             }
         }
     }
@@ -326,9 +328,9 @@ export class APIClient {
     private async executeRequest<T>(
         config: RequestConfig,
         ctx: TokenKitContext,
-        attempt: number,
+        recovery: RequestRecovery,
         stream = false
-    ): Promise<APIResponse<T> | Response> {
+    ): Promise<APIResponse<T> | Response | typeof AUTHENTICATION_RECOVERED> {
         const debug = this.config.debug;
 
         // Apply request interceptors
@@ -342,17 +344,33 @@ export class APIClient {
         const method = requestConfig.method.toUpperCase();
         requestConfig.signal?.throwIfAborted();
 
-        // Ensure valid session (if auth is enabled)
-        if (this.tokenManager && !requestConfig.skipAuth) {
-            logger.debug(`[TokenKit] Ensuring valid session for ${method} ${requestConfig.url}`, !!debug);
-            await this.tokenManager.ensure(ctx, requestConfig.auth, requestConfig.headers);
+        const fullURL = this.buildURL(requestConfig.url, requestConfig.params);
+        const manager = requestConfig.skipAuth || !this.isSafeURL(fullURL) ? undefined : this.tokenManager;
+        let session: Session | null = null;
+        if (manager) {
+            const authHeaders = requestConfig.auth?.headers;
+            try {
+                if (recovery.renewed) {
+                    // A managed store can check that logout has not replaced the renewed generation.
+                    const managed = this.config.auth?.storage?.provider?.renew;
+                    session = managed
+                        ? await waitForShared(manager.getSessionAsync(ctx), requestConfig.signal)
+                        : recovery.renewed;
+                    recovery.renewed = undefined;
+                } else {
+                    session = await waitForShared(manager.ensure(ctx, requestConfig.auth, authHeaders), requestConfig.signal);
+                }
+            } catch (cause) {
+                if (requestConfig.signal?.aborted || !this.config.auth?.requireSession) throw cause;
+                const error = new AuthError('Token renewal temporarily unavailable', 503, undefined, undefined, cause);
+                error.name = 'TokenUnavailableError';
+                throw error;
+            }
+            requestConfig.signal?.throwIfAborted();
+            if (!session && this.config.auth?.requireSession) throw new AuthError('No active session', 401);
         }
 
-        // Build full URL
-        const fullURL = this.buildURL(requestConfig.url, requestConfig.params);
-
-        // Build headers
-        const headers = await this.buildHeaders(requestConfig, ctx, fullURL) as Record<string, string>;
+        const headers = await this.buildHeaders(requestConfig, ctx, session);
         if (method !== 'GET' || stream) this.removeHeader(headers, 'if-none-match');
 
         const etagEnabled = !stream && method === 'GET' && requestConfig.etag === true;
@@ -404,20 +422,25 @@ export class APIClient {
             }, this.config);
             const response = upstream;
 
-            // Handle 401 (try refresh and retry once)
-            if (response.status === 401 && this.tokenManager && !requestConfig.skipAuth && attempt === 1) {
-                logger.debug('[TokenKit] Received 401, attempting force refresh and retry...', !!debug);
-                // Clear and try fresh session (force refresh)
-                const session = await this.tokenManager.ensure(ctx, requestConfig.auth, requestConfig.headers, true);
+            if (response.status === 401 && manager && session && /^(GET|HEAD)$/.test(method) && !recovery.attempted) {
+                recovery.attempted = true;
                 lifetime.signal.throwIfAborted();
-                if (session) {
-                    logger.debug('[TokenKit] Force refresh successful, retrying request...', !!debug);
-                    // Retry with new token (re-apply interceptors for the new request)
+                let renewed: Session | null = null;
+                try {
+                    const refresh = manager.ensure(ctx, requestConfig.auth, requestConfig.auth?.headers, true, session.accessToken);
+                    renewed = await waitForShared(refresh, lifetime.signal);
+                } catch (error) {
+                    logger.debug('[TokenKit] Resource authentication recovery unavailable', !!debug, {
+                        status: (error as { status?: number } | null)?.status,
+                    });
+                }
+                lifetime.signal.throwIfAborted();
+                if (renewed) {
                     await response.body?.cancel();
                     lifetime.finish();
-                    return this.executeRequest<T>(config, ctx, attempt + 1, stream);
+                    recovery.renewed = renewed;
+                    return AUTHENTICATION_RECOVERED;
                 }
-                logger.debug('[TokenKit] Force refresh failed or returned no session', !!debug);
             }
 
             if (stream) {
@@ -526,37 +549,33 @@ export class APIClient {
             };
         }
 
+        const contentType = response.headers.get('content-type') ?? '';
         let data: T;
-
-        // Try to parse JSON
-        const contentType = response.headers.get('content-type');
-        if (contentType?.includes('application/json')) {
+        if (response.status === 204 || response.status === 205) {
+            data = undefined as T;
+        } else if (/(?:\/|\+)json(?:;|$)/i.test(contentType)) {
+            const fallback = response.ok ? undefined : response.clone?.();
             try {
-                data = await response.json();
-            } catch {
-                data = await response.text() as any;
+                data = await response.json() as T;
+            } catch (cause) {
+                if (response.ok) {
+                    const error = new APIError('Malformed JSON response', 502, undefined, request, cause);
+                    error.name = 'ResponseParseError';
+                    throw error;
+                }
+                data = await fallback?.text() as T;
+            } finally {
+                // An unread error-body clone must not keep the underlying stream alive.
+                if (fallback && !fallback.bodyUsed) void fallback.body?.cancel().catch(() => {});
             }
         } else {
-            data = await response.text() as any;
+            data = await response.text() as T;
         }
 
-        // Check if response is ok
         if (!response.ok) {
-            if (response.status === 401 || response.status === 403) {
-                throw new AuthError(
-                    `Authentication failed: ${response.status} ${response.statusText}`,
-                    response.status,
-                    data,
-                    request
-                );
-            }
-
-            throw new APIError(
-                `Request failed: ${response.status} ${response.statusText}`,
-                response.status,
-                data,
-                request
-            );
+            const error = new APIError(`Request failed: ${response.status} ${response.statusText}`, response.status, data, request);
+            error.headers = response.headers;
+            throw error;
         }
 
         return {
@@ -595,7 +614,7 @@ export class APIClient {
     /**
      * Build request headers
      */
-    private async buildHeaders(config: RequestConfig, ctx: TokenKitContext, targetURL: string): Promise<HeadersInit> {
+    private async buildHeaders(config: RequestConfig, ctx: TokenKitContext, session: Session | null): Promise<Record<string, string>> {
         const resolvedHeaders = await this.config.resolveHeaders?.(ctx, {
             operation: 'request',
             request: config,
@@ -606,15 +625,11 @@ export class APIClient {
             ...config.headers,
         };
 
-        // Add auth token if available (only for safe URLs)
-        if (this.tokenManager && !config.skipAuth && this.isSafeURL(targetURL)) {
-            const session = await this.tokenManager.getSessionAsync(ctx);
-            if (session?.accessToken) {
-                const injectFn = this.config.auth?.injectToken ?? ((token, type) => `${type ?? 'Bearer'} ${token}`);
-                headers['Authorization'] = injectFn(session.accessToken, session.tokenType);
-            }
+        if (session) {
+            const inject = this.config.auth?.injectToken ?? ((token, type) => `${type ?? 'Bearer'} ${token}`);
+            this.removeHeader(headers, 'authorization');
+            headers.Authorization = inject(session.accessToken, session.tokenType);
         }
-
         return headers;
     }
 

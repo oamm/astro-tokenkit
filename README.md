@@ -91,7 +91,7 @@ setConfig({
 The library exports a global `api` instance that is automatically synchronized with your configuration.
 
 - **Dynamic Sync**: If you update the configuration via `setConfig()`, the `api` instance immediately reflects these changes.
-- **Shared Manager**: The `api` instance uses a global `TokenManager` which ensures that token refreshes are synchronized across all requests (preventing race conditions).
+- **Shared Manager**: The `api` instance shares an in-flight refresh manager within one process. Use a coordinated session provider when requests can share an authentication session across workers or tabs.
 - **Middleware Integration**: Use `api.middleware()` for a seamless setup in Astro.
 
 If you need a specialized client with a different configuration, you can still create one:
@@ -180,7 +180,7 @@ const api = createClient({
 });
 ```
 
-Set `retry: false` to disable automatic retries explicitly.
+Automatic transport retries apply to GET and HEAD. Eligible reads honor Retry-After, and waits beyond five seconds are returned to the caller. Set `retry: false` to disable automatic transport retries explicitly.
 
 ```typescript
 const api = createClient({
@@ -216,7 +216,7 @@ return new Response(upstream.body, { status: upstream.status, headers });
 ```
 
 - URL building, dynamic headers, request interceptors, safe token injection, custom fetch/TLS
-  configuration, and one forced session refresh after a 401 use the same transport as parsed requests.
+  configuration, and bounded recovery after a resource 401 use the same transport as parsed requests.
 - HTTP errors (including a final 401/403) are returned as `Response` objects. Check `status`/`ok`.
   Network failures before delivery reject the promise. Configured HTTP/network retries happen only
   before delivery, cancelling discarded bodies. Caller cancellation and streaming timeouts do not retry.
@@ -321,6 +321,9 @@ For browser-side conditional requests, the route must also handle the browser's 
 | `cookies` | `CookieConfig` | Configuration for auth cookies. |
 | `storage` | `TokenStorageConfig` | Token storage backend. Use `{ type: 'cookie' }` (default) or `{ type: 'session' }`. |
 | `policy` | `RefreshPolicy` | Strategy for when to trigger token refresh. |
+| `requireSession` | `boolean` | Require usable managed credentials for authenticated same-origin calls. |
+| `requireRefreshTokenRotation` | `boolean` | Require a new refresh token in every successful exchange when the authority promises rotation. |
+| `isDefinitiveRefreshFailure` | `(status, body) => boolean` | Identify documented terminal responses from the configured refresh authority. |
 
 #### Dynamic Headers
 
@@ -341,7 +344,7 @@ tokenKit({
 });
 ```
 
-Headers are merged in this order: static client headers, static auth headers for auth requests, resolved headers, then per-request headers. Automatic refresh requests include resolved headers in their single-flight key, so concurrent refreshes for different tenants are not collapsed into one request.
+Headers are merged in this order: static client headers, static auth headers for auth requests, resolved headers, then per-request headers. Configure authority-specific headers through the resolver or `auth.headers` on the operation. Concurrent fallback refreshes cannot redeem the same credential with conflicting grant configurations.
 
 #### Token Storage
 
@@ -358,7 +361,7 @@ tokenKit({
 })
 ```
 
-Session storage uses `ctx.session.get/set/delete` and writes the token bundle under the `tokenkit` session key. When TokenKit clears auth state during logout, invalid refresh, or idle cleanup, it calls `ctx.session.destroy()` if available so all session data is removed. If `destroy()` is not available, it falls back to deleting only the TokenKit key. You can customize the key:
+Session storage uses `ctx.session.get/set/delete` and writes the token bundle under the `tokenkit` session key. When TokenKit clears auth state during logout, definitive refresh rejection, or idle cleanup, it calls `ctx.session.destroy()` if available so all session data is removed. If `destroy()` is not available, it falls back to deleting only the TokenKit key. You can customize the key:
 
 ```javascript
 storage: { type: 'session', key: 'auth_tokens' }
@@ -366,7 +369,11 @@ storage: { type: 'session', key: 'auth_tokens' }
 
 Because Astro session reads are asynchronous, use `await api.getSessionAsync()` in routes when `storage.type` is `'session'`. The synchronous `api.getSession()` helper only supports cookie storage. To get a valid session and refresh expired tokens when possible, use `await api.getValidSessionAsync()`. To manually trigger a refresh even when the current access token is still valid, use `await api.refreshSessionAsync()`. In multi-page sites, keep the TokenKit middleware enabled so every page request can run the refresh policy before page code reads the session.
 
-`getSessionAsync()` is a read-only helper: it returns `null` for an expired access token, but when a refresh token is still present in Astro session storage it leaves the session record intact so middleware or `getValidSessionAsync()` can renew it.
+`getSessionAsync()` and `getSession()` are read-only. They leave stored credentials intact for `getValidSessionAsync()` or the middleware to renew. A refresh response that omits a replacement refresh token reuses the current token and its known expiry, unless rotation is explicitly required.
+
+A session provider can implement `renew(ctx, key, expected, exchange)` for multi-instance coordination. It must compare the credential generation, coalesce concurrent requests, and atomically commit both tokens only while its lease is current. Call `exchange()` once per generation and return the current bundle if another instance has renewed it. A null exchange result means definitive rejection from the configured authority classifier. A thrown error keeps the credential state recoverable. The provider owns invalidation and diagnostics for managed exchanges. Authenticated HTTP operations invoke managed renewal when needed. Middleware still processes idle logout.
+
+Default cookie and snapshot-based Astro storage coordinate overlapping refreshes within one process. They cannot fence stale requests across workers or order cookie updates across independent browser responses. Use a shared provider for strict rotation. A provider can fence its writes but cannot undo an authority-side rotation whose response was lost. That scenario requires a recovery contract at the authority. [OAuth refresh-token protection](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2).
 
 For debugging refresh behavior manually:
 
@@ -481,12 +488,13 @@ await api.login({ username, password }, {
 
 ### Request Auth Overrides
 
-When calling `api.get()`, `api.post()`, etc., you can override auth configuration (e.g., for multi-tenancy). Headers provided in the request options are automatically propagated to any automatic token refresh operations:
+When calling `api.get()`, `api.post()`, etc., you can override auth configuration (e.g., for multi-tenancy). Use the operation?s `auth.headers` for refresh-specific headers. Resource headers stay with the resource request:
 
 ```typescript
 await api.get('/data', {
   headers: { 'x-tenant-name': 'lynx' },
   auth: {
+    headers: { 'x-tenant-name': 'lynx' },
     data: { extra_refresh_param: 'value' }
   }
 });
@@ -583,7 +591,7 @@ const { data: bundle } = await api.login({ username, password }, {
 await api.logout();
 ```
 
-If a logout endpoint is configured, `api.logout()` first obtains a valid access token when possible, including refreshing an expired access token with the stored refresh token. It then calls the logout endpoint and clears local TokenKit storage. With Astro session storage, clearing uses `ctx.session.destroy()` when available so the session cookie and stored session data are removed.
+Explicit logout clears local credentials first. A configured remote logout endpoint can receive the already-usable access token. Logout never renews expired credentials. With Astro session storage, clearing uses `ctx.session.destroy()` when available so the session cookie and stored session data are removed.
 
 ### Using Promises (.then, .catch, .finally)
 
@@ -658,3 +666,25 @@ npm run playground
 ```
 
 This will install the dependencies and start the Astro dev server for the playground.
+
+The optional invalid-certificate setting uses a dedicated Undici dispatcher when available. When the dispatcher is absent, normal certificate verification remains in effect.
+
+
+### Recoverable Lynx rotation
+
+Set `auth.recoverableRefresh` for a Lynx authority that supports the extension grant. Use
+`application/x-www-form-urlencoded` and `refreshRequestField: 'refresh_token'`. Supply a
+shared server-side `TokenSessionProvider` with `get`, `set`, `delete`, and `renew`.
+
+The provider persists an operation UUID on the observed credential generation before calling
+`exchange(operationId)`. Reuse it on timeouts, network failures, uncertain publication and
+lease takeover. A successful response must echo this exact ID and contain a replacement refresh
+token. The provider publishes the pair atomically and fences it against logout and newer
+credential generations. A thrown error preserves recovery state. Return `null` only for a
+definitive authority rejection or if the corresponding session or generation can no longer use
+the result. Ordinary refresh is unavailable for a pending operation and there is no automatic
+downgrade on unsupported-grant or ambiguous responses.
+
+Enable this only after the authority supports durable recovery. Cookie storage and local single
+flight do not implement cross-worker recovery. The contract does not change mutation replay
+rules. Only already-eligible read requests can be retried after authentication recovery.

@@ -313,7 +313,7 @@ describe('session token storage', () => {
         }), expect.anything());
     });
 
-    it('calls onSessionInvalid when session storage cannot provide a refreshable token record', async () => {
+    it('preserves a partial record without inferring session invalidation', async () => {
         const ctx = createSessionContext({
             tokenkit: {
                 accessToken: 'orphan-access',
@@ -337,9 +337,9 @@ describe('session token storage', () => {
             expect(session).toBeNull();
         });
 
-        expect(onSessionInvalid).toHaveBeenCalledWith(expect.any(AuthError), ctx);
-        expect(ctx.session.delete).toHaveBeenCalledWith('tokenkit');
-        expect(ctx.store.has('tokenkit')).toBe(false);
+        expect(onSessionInvalid).not.toHaveBeenCalled();
+        expect(ctx.session.delete).not.toHaveBeenCalled();
+        expect(ctx.store.has('tokenkit')).toBe(true);
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
@@ -370,7 +370,7 @@ describe('session token storage', () => {
         expect(ctx.store.size).toBe(0);
     });
 
-    it('refreshes an expired session before logout revocation, then destroys the Astro session', async () => {
+    it('destroys the Astro session before requesting remote logout without renewal', async () => {
         const now = Math.floor(Date.now() / 1000);
         const ctx = createDestroyableSessionContext({
             tokenkit: {
@@ -391,35 +391,17 @@ describe('session token storage', () => {
             },
         });
 
-        global.fetch = vi.fn()
-            .mockResolvedValueOnce({
-                ok: true,
-                status: 200,
-                statusText: 'OK',
-                headers: new Headers(),
-                url: 'https://api.example.com/refresh',
-                json: () => Promise.resolve({
-                    access_token: 'fresh-access',
-                    refresh_token: 'fresh-refresh',
-                    expires_in: 3600,
-                }),
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                status: 200,
-                statusText: 'OK',
-            });
-
-        await runWithContext(ctx as any, async () => {
-            await client.logout();
+        global.fetch = vi.fn().mockImplementation(async () => {
+            expect(ctx.store.size).toBe(0);
+            return new Response(null, { status: 204 });
         });
 
-        expect(global.fetch).toHaveBeenNthCalledWith(1, 'https://api.example.com/refresh', expect.anything());
-        expect(global.fetch).toHaveBeenNthCalledWith(2, 'https://api.example.com/logout', expect.objectContaining({
+        await runWithContext(ctx as any, () => client.logout());
+
+        expect(global.fetch).toHaveBeenCalledOnce();
+        expect(global.fetch).toHaveBeenCalledWith('https://api.example.com/logout', expect.objectContaining({
             method: 'POST',
-            headers: expect.objectContaining({
-                Authorization: 'Bearer fresh-access',
-            }),
+            headers: {},
         }));
         expect(ctx.session.destroy).toHaveBeenCalled();
         expect(ctx.store.size).toBe(0);
@@ -440,15 +422,12 @@ describe('session token storage', () => {
             auth: {
                 login: '/login',
                 refresh: '/refresh',
+                isDefinitiveRefreshFailure: (status, body) => status === 400 && (body as { error?: string })?.error === 'invalid_grant',
                 storage: { type: 'session' },
             },
         });
 
-        global.fetch = vi.fn().mockResolvedValue({
-            ok: false,
-            status: 401,
-            statusText: 'Unauthorized',
-        });
+        global.fetch = vi.fn().mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 400 }));
 
         await runWithContext(ctx as any, async () => {
             const session = await client.tokenManager?.ensure(ctx as any);
