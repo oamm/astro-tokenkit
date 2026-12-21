@@ -373,7 +373,8 @@ export class APIClient {
         const headers = await this.buildHeaders(requestConfig, ctx, session);
         if (method !== 'GET' || stream) this.removeHeader(headers, 'if-none-match');
 
-        const etagEnabled = !stream && method === 'GET' && requestConfig.etag === true;
+        const etagEnabled = !stream && method === 'GET' && requestConfig.etag === true &&
+            !requestConfig.json?.deserialize;
         const etagKey = etagEnabled ? this.resolveEtagKey(fullURL, headers) : undefined;
         const cache = etagEnabled ? this.getEtagCache() : undefined;
         const cachedResponse = method === 'GET' && etagEnabled
@@ -396,7 +397,8 @@ export class APIClient {
         if (requestConfig.body !== undefined && requestConfig.body !== null && !methodsWithNoBody.includes(method)) {
             init.body = requestConfig.body;
         } else if (requestConfig.data !== undefined && !methodsWithNoBody.includes(method)) {
-            init.body = JSON.stringify(requestConfig.data);
+            const serialize = requestConfig.json?.serialize ?? JSON.stringify;
+            init.body = serialize(requestConfig.data);
 
             // Add Content-Type if not already present
             if (!headers['Content-Type'] && !headers['content-type']) {
@@ -556,7 +558,8 @@ export class APIClient {
         } else if (/(?:\/|\+)json(?:;|$)/i.test(contentType)) {
             const fallback = response.ok ? undefined : response.clone?.();
             try {
-                data = await response.json() as T;
+                const deserialize = response.ok ? request.json?.deserialize : undefined;
+                data = (deserialize ? deserialize(await response.text()) : await response.json()) as T;
             } catch (cause) {
                 if (response.ok) {
                     const error = new APIError('Malformed JSON response', 502, undefined, request, cause);

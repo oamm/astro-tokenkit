@@ -20,6 +20,7 @@ export type {
     CookieConfig,
     RetryConfig,
     RequestOptions,
+    JsonCodec,
     StreamOptions,
     StreamResponseMetadata,
     StreamResponseInterceptor,

@@ -35,6 +35,14 @@ export interface Session {
     payload?: Record<string, any>;
 }
 
+/** Opt-in JSON handling for a single request. Transport and error handling remain unchanged. */
+export interface JsonCodec {
+    /** Serialize a data payload. Raw bodies take precedence. */
+    serialize?: (data: unknown) => string;
+    /** Decode a successful JSON response from its original text. */
+    deserialize?: (text: string) => unknown;
+}
+
 /**
  * Request options
  */
@@ -51,12 +59,14 @@ export interface RequestOptions {
     skipAuth?: boolean;
     /** Custom signal for cancellation */
     signal?: AbortSignal;
+    /** Custom JSON handling. A custom decoder bypasses the built-in ETag body cache. */
+    json?: JsonCodec;
     /** Auth override options for automatic refresh if triggered */
     auth?: RefreshOptions;
 }
 
 /** Options for an unbuffered GET. HTTP errors are returned as Response objects. */
-export type StreamOptions = Omit<RequestOptions, 'etag'> & { etag?: false };
+export type StreamOptions = Omit<RequestOptions, 'etag' | 'json'> & { etag?: false };
 
 /** Header-only view: streaming interceptors cannot consume or replace the response body. */
 export type StreamResponseMetadata = Pick<Response, 'status' | 'statusText' | 'headers' | 'url' | 'ok' | 'redirected' | 'type'>;

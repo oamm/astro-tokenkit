@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 - 2026-12-20
+
+- Add `RequestOptions.json` and export `JsonCodec` for custom request serialization and decoding
+  successful JSON responses, including `application/*+json`, from their original text.
+- Keep raw body precedence, standard HTTP error parsing, cancellation, and retries. Requests with
+  a custom decoder bypass the built-in ETag body cache and can send explicit conditional headers.
+
 ## 1.1.2 - 2026-12-16
 
 - Verify that recovery reuses the provider's pending operation after a lost response and accepts

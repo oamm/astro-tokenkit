@@ -4,6 +4,7 @@ A powerful, type-safe API client for Astro with automatic token rotation, sessio
 
 ## Features
 
+- **Request-specific JSON codecs (v1.2.0):** Customize payload serialization and decode successful JSON responses from their original text.
 - **Streaming downloads (v1.1.0):** Authenticated, unbuffered responses with cancellation and download timeouts.
 
 - **🚀 Built for Astro:** Deep integration with Astro's middleware and context.
@@ -103,6 +104,35 @@ const specializedClient = createClient({
   baseURL: 'https://another-api.com'
 });
 ```
+
+### Request-specific JSON handling
+
+Pass `json.serialize` to turn request data into a JSON string or `json.deserialize` to decode the
+original text of a successful JSON response. Both callbacks are optional, and the decoder also
+handles media types such as `application/vnd.example+json`. By default, TokenKit uses
+`JSON.stringify()` and `Response.json()`. An already serialized body passed to `api.send()` takes
+precedence over `json.serialize`.
+
+This example sends and receives a large integer as a string when the API uses strings for counts.
+
+```typescript
+const { data } = await api.post<{ count: bigint }>(
+  '/measurements',
+  { count: 9007199254740993n },
+  {
+    json: {
+      serialize: (payload) => JSON.stringify(payload, (_key, value) =>
+        typeof value === 'bigint' ? value.toString() : value),
+      deserialize: (text) => JSON.parse(text, (key, value) =>
+        key === 'count' && typeof value === 'string' ? BigInt(value) : value),
+    },
+  },
+);
+```
+
+Error responses use the standard error parser. A custom decoder bypasses TokenKit's internal ETag
+body cache for that request. You can still send `If-None-Match` explicitly and handle a `304` with
+no response data. Use `api.stream()` for unbuffered responses.
 
 ### DELETE requests
 
